@@ -1,0 +1,102 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "A user of the application, potentially linked to a player profile.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email" },
+        "role": { "type": "string", "enum": ["admin", "player", "guest"] },
+        "claimedPlayerId": { "type": "string", "description": "The ID of the player profile this user has claimed." },
+        "displayName": { "type": "string" },
+        "photoURL": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "role", "createdAt"]
+    },
+    "Player": {
+      "title": "Player",
+      "description": "A player profile on the TOC list.",
+      "type": "object",
+      "properties": {
+        "rank": { "type": "number" },
+        "name": { "type": "string" },
+        "fargo": { "type": "number" },
+        "robustness": { "type": "number" },
+        "claimedByUid": { "type": "string" },
+        "isClaimed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["rank", "name", "isClaimed", "createdAt"]
+    },
+    "Challenge": {
+      "title": "Challenge",
+      "description": "A challenge between two players.",
+      "type": "object",
+      "properties": {
+        "challengerId": { "type": "string" },
+        "targetId": { "type": "string" },
+        "challengerName": { "type": "string" },
+        "targetName": { "type": "string" },
+        "discipline": { "type": "string" },
+        "race": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined", "completed"] },
+        "proposedVenue": { "type": "string" },
+        "proposedTime": { "type": "string", "format": "date-time" },
+        "matchFeePaid": { "type": "boolean" },
+        "winnerId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["challengerId", "targetId", "challengerName", "targetName", "discipline", "race", "status", "matchFeePaid", "createdAt", "updatedAt"]
+    },
+    "Activity": {
+      "title": "Activity",
+      "description": "An event in the League Activity Forum.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["challenge_issued", "challenge_accepted", "challenge_declined", "match_completed", "player_claimed", "fee_paid"] },
+        "description": { "type": "string" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "relatedId": { "type": "string" }
+      },
+      "required": ["type", "description", "timestamp"]
+    },
+    "TreasuryTransaction": {
+      "title": "TreasuryTransaction",
+      "description": "A record of money in or out of the league.",
+      "type": "object",
+      "properties": {
+        "amount": { "type": "number" },
+        "type": { "type": "string", "enum": ["in", "out"] },
+        "description": { "type": "string" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "relatedChallengeId": { "type": "string" },
+        "userId": { "type": "string" }
+      },
+      "required": ["amount", "type", "description", "timestamp"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "User profiles."
+    },
+    "/players/{playerId}": {
+      "schema": { "$ref": "#/entities/Player" },
+      "description": "Player profiles on the list."
+    },
+    "/challenges/{challengeId}": {
+      "schema": { "$ref": "#/entities/Challenge" },
+      "description": "Challenges between players."
+    },
+    "/activities/{activityId}": {
+      "schema": { "$ref": "#/entities/Activity" },
+      "description": "League activity log."
+    },
+    "/treasury/{transactionId}": {
+      "schema": { "$ref": "#/entities/TreasuryTransaction" },
+      "description": "Treasury ledger."
+    }
+  }
+}
