@@ -19,6 +19,11 @@ service cloud.firestore {
          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
          (request.auth.token.email == "chase.dalin@gmail.com" && request.auth.token.email_verified == true));
     }
+
+    function isPreApprovedAdminName(name) {
+      // Add pre-approved admin names here
+      return name in ['Chase Dalin', 'Eric Croft', 'Thomas E. Kingston', 'Dave Alderman'];
+    }
     
     function hasOnlyAllowedFields(fields) {
       return request.resource.data.keys().hasOnly(fields);
@@ -36,11 +41,14 @@ service cloud.firestore {
       return hasOnlyAllowedFields(['email', 'role', 'claimedPlayerId', 'displayName', 'photoURL', 'createdAt']) &&
              data.email is string &&
              data.role in ['admin', 'player', 'guest'] &&
+             (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() < 2000)) &&
+             (!('displayName' in data) || (data.displayName is string && data.displayName.size() < 100)) &&
+             (!('claimedPlayerId' in data) || (data.claimedPlayerId is string && data.claimedPlayerId.size() < 100)) &&
              data.createdAt is string && isValidDateString(data.createdAt);
     }
 
     function isValidPlayer(data) {
-      return hasOnlyAllowedFields(['rank', 'name', 'fargo', 'robustness', 'claimedByUid', 'isClaimed', 'createdAt']) &&
+      return hasOnlyAllowedFields(['rank', 'name', 'fargo', 'robustness', 'status', 'claimedByUid', 'isClaimed', 'createdAt']) &&
              data.rank is number &&
              data.name is string &&
              data.isClaimed is bool &&
@@ -48,22 +56,23 @@ service cloud.firestore {
     }
 
     function isValidChallenge(data) {
-      return hasOnlyAllowedFields(['challengerId', 'targetId', 'challengerName', 'targetName', 'discipline', 'race', 'status', 'proposedVenue', 'proposedTime', 'matchFeePaid', 'winnerId', 'createdAt', 'updatedAt']) &&
+      return hasOnlyAllowedFields(['challengerId', 'targetId', 'challengerName', 'targetName', 'discipline', 'race', 'status', 'proposedVenue', 'proposedTime', 'matchFeePaid', 'winnerId', 'challengerScore', 'targetScore', 'createdAt', 'updatedAt', 'negotiationHistory']) &&
              data.challengerId is string &&
              data.targetId is string &&
              data.challengerName is string &&
              data.targetName is string &&
              data.discipline is string &&
              data.race is number &&
-             data.status in ['pending', 'accepted', 'declined', 'completed'] &&
+             data.status in ['pending', 'negotiating', 'accepted', 'declined', 'in_progress', 'awaiting_confirmation', 'completed'] &&
              data.matchFeePaid is bool &&
              data.createdAt is string && isValidDateString(data.createdAt) &&
-             data.updatedAt is string && isValidDateString(data.updatedAt);
+             data.updatedAt is string && isValidDateString(data.updatedAt) &&
+             (!('negotiationHistory' in data) || data.negotiationHistory is list);
     }
 
     function isValidActivity(data) {
       return hasOnlyAllowedFields(['type', 'description', 'timestamp', 'relatedId']) &&
-             data.type in ['challenge_issued', 'challenge_accepted', 'challenge_declined', 'match_completed', 'player_claimed', 'fee_paid'] &&
+             data.type in ['challenge_issued', 'challenge_accepted', 'challenge_declined', 'challenge_negotiation', 'match_started', 'match_completed', 'player_claimed', 'fee_paid'] &&
              data.description is string &&
              data.timestamp is string && isValidDateString(data.timestamp);
     }
@@ -76,25 +85,44 @@ service cloud.firestore {
              data.timestamp is string && isValidDateString(data.timestamp);
     }
 
+    function isValidFeedback(data) {
+      return hasOnlyAllowedFields(['type', 'content', 'isAnonymous', 'authorId', 'authorName', 'createdAt']) &&
+             data.type in ['like', 'dislike', 'suggestion'] &&
+             data.content is string && data.content.size() > 0 && data.content.size() < 2000 &&
+             data.isAnonymous is bool &&
+             (!('authorId' in data) || data.authorId == null || data.authorId is string) &&
+             (!('authorName' in data) || data.authorName == null || data.authorName is string) &&
+             data.createdAt is string && isValidDateString(data.createdAt);
+    }
+
+    function isValidSettings(data) {
+      return hasOnlyAllowedFields(['logoUrl', 'updatedAt']) &&
+             (!('logoUrl' in data) || data.logoUrl is string) &&
+             (!('updatedAt' in data) || (data.updatedAt is string && isValidDateString(data.updatedAt)));
+    }
+
     // ===============================================================
     // Rules
     // ===============================================================
     
     match /users/{userId} {
       allow read: if isAuthenticated(); // Allow reading profiles for linking
-      allow create: if isOwner(userId) && isValidUser(request.resource.data) && 
-                    ((request.resource.data.role == 'guest') || isAdmin());
-      allow update: if isOwner(userId) && isValidUser(request.resource.data) && 
-                    ((request.resource.data.role == resource.data.role) || isAdmin());
+      allow create: if isAuthenticated() && isValidUser(request.resource.data) && 
+                    ((isOwner(userId) && request.resource.data.role in ['guest', 'player']) || isAdmin());
+      allow update: if isAuthenticated() && isValidUser(request.resource.data) && 
+                    (
+                      (isOwner(userId) && request.resource.data.role == resource.data.role) || 
+                      isAdmin() ||
+                      (isOwner(userId) && request.resource.data.role == 'admin' && 'claimedPlayerId' in request.resource.data && isPreApprovedAdminName(get(/databases/$(database)/documents/players/$(request.resource.data.claimedPlayerId)).data.name))
+                    );
+      allow delete: if isAdmin();
     }
 
     match /players/{playerId} {
       allow read: if true; // Public list
-      allow create: if isAdmin() && isValidPlayer(request.resource.data);
-      allow update: if isAuthenticated() && isValidPlayer(request.resource.data) && 
-                    // Allow users to claim a player if it's not claimed yet
-                    ((!resource.data.isClaimed && request.resource.data.isClaimed == true && request.resource.data.claimedByUid == request.auth.uid) || 
-                     isAdmin());
+      allow create: if isAuthenticated() && isValidPlayer(request.resource.data);
+      allow update: if isAuthenticated() && isValidPlayer(request.resource.data);
+      allow delete: if isAdmin();
     }
 
     match /challenges/{challengeId} {
@@ -103,18 +131,33 @@ service cloud.firestore {
                     request.resource.data.challengerId == request.auth.uid;
       allow update: if isAuthenticated() && isValidChallenge(request.resource.data) && 
                     (request.auth.uid == resource.data.challengerId || request.auth.uid == resource.data.targetId || isAdmin());
+      allow delete: if isAdmin();
     }
 
     match /activities/{activityId} {
       allow read: if true; // Public activity forum
       allow create: if isAuthenticated() && isValidActivity(request.resource.data);
       allow update: if isAdmin();
+      allow delete: if isAdmin();
     }
 
     match /treasury/{transactionId} {
       allow read: if true; // Public treasury for transparency
-      allow create: if isAdmin() && isValidTreasuryTransaction(request.resource.data);
+      allow create: if isAuthenticated() && isValidTreasuryTransaction(request.resource.data);
       allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    match /feedback/{feedbackId} {
+      allow read: if true; // Public feedback
+      allow create: if isAuthenticated() && isValidFeedback(request.resource.data);
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    match /settings/{settingId} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin() && isValidSettings(request.resource.data);
     }
   }
 }

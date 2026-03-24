@@ -11,6 +11,14 @@ export interface Player {
   status: 'active' | 'inactive';
 }
 
+export const PRE_APPROVED_ADMINS: string[] = [
+  // Add the names of the admins here. They must match the names in INITIAL_PLAYERS exactly.
+  "Chase Dalin",
+  "Eric Croft",
+  "Thomas E. Kingston",
+  "Dave Alderman"
+];
+
 export const INITIAL_PLAYERS: Player[] = [
   { rank: 1, name: "Dan Hamper", fargo: 637, robustness: 1319, status: 'active' },
   { rank: 2, name: "David Smith", fargo: 616, robustness: 241, status: 'active' },
