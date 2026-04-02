@@ -5,13 +5,15 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence, LayoutGroup } from 'motion/react';
-import { Trophy, Info, Swords, Search, Zap, Target, Activity, Bell, User, MessageSquare, Lightbulb, ChevronRight, ThumbsUp, X, MapPin, Calendar, Clock, DollarSign, LogIn, LogOut, CheckCircle2, Shield, AlertTriangle } from 'lucide-react';
+import { Trophy, Info, Swords, Search, Zap, Target, Activity, Bell, User, MessageSquare, Lightbulb, ChevronRight, ThumbsUp, X, MapPin, Calendar, Clock, DollarSign, LogIn, LogOut, CheckCircle2, Shield, AlertTriangle, MessageCircle } from 'lucide-react';
 import { INITIAL_PLAYERS, PRE_APPROVED_ADMINS, Player as PlayerType } from './constants';
-import { db, auth, storage, loginWithGoogle, logout } from './firebase';
+import { db, auth, storage, loginWithGoogle, logout, messaging } from './firebase';
 import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
 import { collection, doc, onSnapshot, setDoc, updateDoc, addDoc, deleteDoc, query, orderBy, getDocs, writeBatch } from 'firebase/firestore';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
+import { getToken, onMessage } from 'firebase/messaging';
 import { format, formatDistanceToNow } from 'date-fns';
+import { ChallengeChat } from './components/ChallengeChat';
 
 type Tab = 'list' | 'profile' | 'community' | 'treasury' | 'rules' | 'admin';
 
@@ -37,16 +39,17 @@ export default function App() {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [activeTab, setActiveTab] = useState<Tab>('list');
-  
+
   const [isFirstChallenge, setIsFirstChallenge] = useState<boolean>(false);
   const [showNotifications, setShowNotifications] = useState(false);
 
   const [challengeTarget, setChallengeTarget] = useState<any | null>(null);
   const [respondTarget, setRespondTarget] = useState<any | null>(null);
+  const [chatTargetId, setChatTargetId] = useState<string | null>(null);
   const [claimTarget, setClaimTarget] = useState<any | null>(null);
   const [activeMatch, setActiveMatch] = useState<any | null>(null);
   const warnedChallengeIds = useRef<Set<string>>(new Set());
-  
+
   const [toasts, setToasts] = useState<Toast[]>([]);
 
   const showToast = (message: string, type: 'success' | 'info' | 'error' = 'info') => {
@@ -64,7 +67,7 @@ export default function App() {
     const unsubscribe = onAuthStateChanged(auth, async (u) => {
       setUser(u);
       setIsAuthReady(true);
-      
+
       if (unsubUser) {
         unsubUser();
         unsubUser = null;
@@ -95,6 +98,37 @@ export default function App() {
     return () => {
       unsubscribe();
       if (unsubUser) unsubUser();
+    };
+  }, []);
+
+  const requestNotificationPermission = async () => {
+    if (!user) return;
+    try {
+      const permission = await Notification.requestPermission();
+      if (permission === 'granted') {
+        const token = await getToken(messaging, { vapidKey: 'BHOdadjKJta2QYUeM7t9Z3h-DMB_5jKS1nJrIN2-zzzx6h5URC_f9B6aZptGf5_WfHDZDWPBqX9EAqrU_FbOUhw' });
+        if (token) {
+          await updateDoc(doc(db, 'users', user.uid), { fcmToken: token });
+          showToast('Notifications enabled successfully!', 'success');
+        }
+      } else {
+        showToast('Notification permission denied.', 'error');
+      }
+    } catch (e: any) {
+      console.error('An error occurred while retrieving token. ', e);
+    }
+  };
+
+  useEffect(() => {
+    const unsubscribe = onMessage(messaging, (payload) => {
+      console.log('Message received. ', payload);
+      if (payload.notification) {
+        showToast(`${payload.notification.title}: ${payload.notification.body}`, 'info');
+      }
+    });
+
+    return () => {
+      unsubscribe();
     };
   }, []);
 
@@ -180,15 +214,15 @@ export default function App() {
   // --- TOC RULES LOGIC ---
   const isChallengeable = (targetRank: number) => {
     if (!currentUserPlayer || currentUserPlayer.rank === targetRank) return false;
-    
+
     if (currentUserPlayer.rank === 1) return true;
-    
+
     if (currentUserPlayer.rank <= 10) {
       return Math.abs(currentUserPlayer.rank - targetRank) <= 5;
     }
-    
+
     if (targetRank >= currentUserPlayer.rank) return false;
-    
+
     const maxSpots = isFirstChallenge ? 10 : 5;
     return (currentUserPlayer.rank - targetRank) <= maxSpots;
   };
@@ -249,12 +283,12 @@ export default function App() {
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !user) return;
-    
+
     if (!file.type.startsWith('image/')) {
       showToast('Please upload an image file', 'error');
       return;
     }
-    
+
     if (file.size > 5 * 1024 * 1024) {
       showToast('Image must be less than 5MB', 'error');
       return;
@@ -264,11 +298,11 @@ export default function App() {
       const storageRef = ref(storage, `profiles/${user.uid}`);
       await uploadBytes(storageRef, file);
       const url = await getDownloadURL(storageRef);
-      
+
       await updateDoc(doc(db, 'users', user.uid), {
         photoURL: url
       });
-      
+
       showToast('Profile picture updated', 'success');
     } catch (err: any) {
       showToast(err.message, 'error');
@@ -278,18 +312,18 @@ export default function App() {
   const handleUploadLogo = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!e.target.files || !e.target.files[0]) return;
     const file = e.target.files[0];
-    
+
     try {
       showToast('Uploading logo...', 'info');
       const storageRef = ref(storage, `settings/logo_${Date.now()}`);
       await uploadBytes(storageRef, file);
       const url = await getDownloadURL(storageRef);
-      
+
       await setDoc(doc(db, 'settings', 'league'), {
         logoUrl: url,
         updatedAt: new Date().toISOString()
       }, { merge: true });
-      
+
       showToast('Logo updated successfully!', 'success');
     } catch (err: any) {
       showToast(err.message, 'error');
@@ -303,7 +337,7 @@ export default function App() {
         isClaimed: true,
         claimedByUid: user.uid
       });
-      
+
       const updates: any = {
         claimedPlayerId: player.id
       };
@@ -330,7 +364,7 @@ export default function App() {
   const handleSendChallenge = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || !currentUserPlayer || !challengeTarget) return;
-    
+
     const formData = new FormData(e.target as HTMLFormElement);
     const discipline = formData.get('discipline') as string;
     const race = Number(formData.get('race'));
@@ -514,11 +548,11 @@ export default function App() {
   const handleUpdateScore = async (challengeId: string, isChallenger: boolean, increment: number) => {
     const challenge = challenges.find(c => c.id === challengeId);
     if (!challenge) return;
-    
+
     const field = isChallenger ? 'challengerScore' : 'targetScore';
     const currentScore = challenge[field] || 0;
     const newScore = Math.max(0, currentScore + increment);
-    
+
     try {
       await updateDoc(doc(db, 'challenges', challengeId), {
         [field]: newScore,
@@ -549,14 +583,14 @@ export default function App() {
       const challengerWon = challengerScore > targetScore;
       const winnerId = challengerWon ? challenge.challengerId : challenge.targetId;
       const winnerName = challengerWon ? challenge.challengerName : challenge.targetName;
-      
+
       const challengerPlayer = players.find(p => p.claimedByUid === challenge.challengerId);
       const targetPlayer = players.find(p => p.claimedByUid === challenge.targetId);
-      
+
       if (!challengerPlayer || !targetPlayer) throw new Error("Players not found");
 
       const batch = writeBatch(db);
-      
+
       // Rank logic
       const winnerPlayer = challengerWon ? challengerPlayer : targetPlayer;
       const loserPlayer = challengerWon ? targetPlayer : challengerPlayer;
@@ -564,12 +598,12 @@ export default function App() {
       if (winnerPlayer.rank > loserPlayer.rank) {
         const newWinnerRank = loserPlayer.rank;
         const oldWinnerRank = winnerPlayer.rank;
-        
+
         // Update winner
         batch.update(doc(db, 'players', winnerPlayer.id), {
           rank: newWinnerRank
         });
-        
+
         // Update everyone in between
         players.forEach(p => {
           if (p.rank >= newWinnerRank && p.rank < oldWinnerRank) {
@@ -579,14 +613,14 @@ export default function App() {
           }
         });
       }
-      
+
       // Update challenge
       batch.update(doc(db, 'challenges', challenge.id), {
         status: 'completed',
         winnerId,
         updatedAt: new Date().toISOString()
       });
-      
+
       // Add activity
       const activityRef = doc(collection(db, 'activities'));
       batch.set(activityRef, {
@@ -595,7 +629,7 @@ export default function App() {
         timestamp: new Date().toISOString(),
         relatedId: challenge.id
       });
-      
+
       await batch.commit();
       showToast('Match confirmed and ranks updated!', 'success');
     } catch (e: any) {
@@ -603,7 +637,7 @@ export default function App() {
     }
   };
 
-  const filteredPlayers = players.filter(p => 
+  const filteredPlayers = players.filter(p =>
     p.name.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
@@ -618,7 +652,7 @@ export default function App() {
 
   const getDeadlineWarning = (c: any) => {
     if (c.status !== 'pending' && c.status !== 'negotiating') return null;
-    
+
     const updatedAt = c.updatedAt || c.createdAt;
     if (!updatedAt) return null;
 
@@ -674,7 +708,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-black/40 text-[#EAEAEA] font-sans selection:bg-brand-red selection:text-white overflow-x-hidden pb-32">
-      
+
       {/* TOASTS */}
       <div className="fixed top-24 left-1/2 -translate-x-1/2 z-[200] flex flex-col gap-2 pointer-events-none">
         <AnimatePresence>
@@ -684,11 +718,10 @@ export default function App() {
               initial={{ opacity: 0, y: -20, scale: 0.9 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: -20, scale: 0.9 }}
-              className={`px-6 py-3 rounded-full font-bold text-sm shadow-2xl flex items-center gap-2 ${
-                t.type === 'success' ? 'bg-brand-red text-white' : 
-                t.type === 'error' ? 'bg-red-900 text-white' : 
-                'bg-white text-black'
-              }`}
+              className={`px-6 py-3 rounded-full font-bold text-sm shadow-2xl flex items-center gap-2 ${t.type === 'success' ? 'bg-brand-red text-white' :
+                  t.type === 'error' ? 'bg-red-900 text-white' :
+                    'bg-white text-black'
+                }`}
             >
               {t.type === 'success' && <CheckCircle2 size={16} />}
               {t.message}
@@ -704,8 +737,8 @@ export default function App() {
             <span>LOGGED IN AS: #{currentUserPlayer.rank} {currentUserPlayer.name}</span>
           </div>
           <label className="flex items-center gap-2 cursor-pointer">
-            <input 
-              type="checkbox" 
+            <input
+              type="checkbox"
               checked={isFirstChallenge}
               onChange={(e) => setIsFirstChallenge(e.target.checked)}
               className="accent-black"
@@ -735,12 +768,12 @@ export default function App() {
               <p className="text-[8px] uppercase tracking-[0.3em] font-bold text-white/30">Helena MT</p>
             </div>
           </div>
-          
+
           <div className="flex items-center gap-4">
             {user ? (
               <>
                 <div className="relative">
-                  <button 
+                  <button
                     className="relative text-white/40 hover:text-white transition-colors"
                     onClick={() => setShowNotifications(!showNotifications)}
                   >
@@ -752,7 +785,7 @@ export default function App() {
 
                   <AnimatePresence>
                     {showNotifications && (
-                      <motion.div 
+                      <motion.div
                         initial={{ opacity: 0, y: 10, scale: 0.95 }}
                         animate={{ opacity: 1, y: 0, scale: 1 }}
                         exit={{ opacity: 0, y: 10, scale: 0.95 }}
@@ -766,7 +799,7 @@ export default function App() {
                             <p className="text-xs text-white/40 p-4 text-center">No new challenges.</p>
                           ) : (
                             pendingIncomingChallenges.map(c => (
-                              <button 
+                              <button
                                 key={c.id}
                                 onClick={() => {
                                   setRespondTarget(c);
@@ -778,8 +811,8 @@ export default function App() {
                                 </div>
                                 <div>
                                   <p className="text-sm font-bold">
-                                    {c.status === 'pending' 
-                                      ? `${c.challengerName} challenged you!` 
+                                    {c.status === 'pending'
+                                      ? `${c.challengerName} challenged you!`
                                       : `New proposal from ${c.negotiationHistory?.[c.negotiationHistory.length - 1]?.proposedBy === c.challengerId ? c.challengerName : c.targetName}`}
                                   </p>
                                   <p className="text-xs text-white/40 mt-1">{c.discipline} • Race to {c.race}.</p>
@@ -793,9 +826,18 @@ export default function App() {
                     )}
                   </AnimatePresence>
                 </div>
-                <button onClick={logout} className="text-white/40 hover:text-white transition-colors flex items-center gap-2 text-xs font-bold uppercase tracking-widest">
-                  <LogOut size={16} /> <span className="hidden sm:inline">Logout</span>
-                </button>
+                <div className="flex items-center gap-4 border-l border-white/10 pl-4">
+                  <button
+                    onClick={requestNotificationPermission}
+                    className="text-white/40 hover:text-brand-red transition-colors flex items-center gap-2 text-xs font-bold uppercase tracking-widest"
+                    title="Enable Push Notifications"
+                  >
+                    <Bell size={16} /> <span className="hidden sm:inline">Enable Push</span>
+                  </button>
+                  <button onClick={logout} className="text-white/40 hover:text-white transition-colors flex items-center gap-2 text-xs font-bold uppercase tracking-widest">
+                    <LogOut size={16} /> <span className="hidden sm:inline">Logout</span>
+                  </button>
+                </div>
               </>
             ) : (
               <button onClick={loginWithGoogle} className="bg-white text-black px-4 py-2 rounded-full text-xs font-serif tracking-widest text-sm uppercase hover:bg-white/90 transition-colors flex items-center gap-2">
@@ -820,9 +862,9 @@ export default function App() {
               <div className="flex flex-col md:flex-row justify-between items-end gap-8">
                 <div className="relative flex items-center gap-6">
                   <div className="h-32 w-32 md:h-48 md:w-48 relative shrink-0">
-                    <img 
-                      src={leagueSettings?.logoUrl || "/logo.png"} 
-                      alt="Top of the Capital Logo" 
+                    <img
+                      src={leagueSettings?.logoUrl || "/logo.png"}
+                      alt="Top of the Capital Logo"
                       className="w-full h-full object-contain"
                       onError={(e) => {
                         e.currentTarget.style.display = 'none';
@@ -841,10 +883,10 @@ export default function App() {
                     </h2>
                   </div>
                 </div>
-                
+
                 <div className="w-full md:w-72 relative group">
                   <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-white/20 group-focus-within:text-brand-red transition-colors" size={16} />
-                  <input 
+                  <input
                     type="text"
                     placeholder="FIND PLAYER..."
                     value={searchQuery}
@@ -869,15 +911,14 @@ export default function App() {
                         initial={{ opacity: 0, x: -20 }}
                         animate={{ opacity: 1, x: 0 }}
                         transition={{ delay: Math.min(idx * 0.02, 0.3) }}
-                        className={`group relative overflow-hidden bg-brand-surface border p-4 rounded-xl transition-all flex items-center justify-between gap-4 ${
-                          isMe ? 'border-brand-red shadow-[0_0_20px_rgba(255,59,48,0.1)]' : 'border-white/5 hover:border-white/20'
-                        }`}
+                        className={`group relative overflow-hidden bg-brand-surface border p-4 rounded-xl transition-all flex items-center justify-between gap-4 ${isMe ? 'border-brand-red shadow-[0_0_20px_rgba(255,59,48,0.1)]' : 'border-white/5 hover:border-white/20'
+                          }`}
                       >
                         <div className="flex items-center gap-6 flex-1">
                           <div className={`w-16 text-center font-semibold italic tracking-tighter leading-none ${player.rank <= 3 ? 'text-brand-red text-4xl' : 'text-white/40 text-3xl'}`}>
                             {player.rank}
                           </div>
-                          
+
                           <div className="flex-1">
                             <div className="flex items-center gap-2">
                               <h3 className="font-semibold uppercase tracking-tight text-xl md:text-2xl leading-none">
@@ -895,16 +936,16 @@ export default function App() {
 
                         <div className="flex items-center gap-3">
                           {!isClaimed && user && !currentUserPlayer && (
-                            <button 
+                            <button
                               onClick={() => setClaimTarget(player)}
                               className="text-[10px] font-serif tracking-widest text-sm uppercase text-white/40 hover:text-white border border-white/10 hover:border-white/30 px-3 py-2 rounded-lg transition-colors"
                             >
                               Claim Profile
                             </button>
                           )}
-                          
+
                           {canChallenge && (
-                            <motion.button 
+                            <motion.button
                               onClick={() => setChallengeTarget(player)}
                               whileHover={{ scale: 1.05 }}
                               whileTap={{ scale: 0.95 }}
@@ -932,29 +973,27 @@ export default function App() {
               <div className="flex justify-center gap-4 mb-8">
                 <button
                   onClick={() => setCommunityTab('activity')}
-                  className={`px-6 py-2 rounded-full font-bold text-sm uppercase tracking-widest transition-colors ${
-                    communityTab === 'activity' ? 'bg-brand-red text-white' : 'bg-white/5 text-white/40 hover:bg-white/10 hover:text-white'
-                  }`}
+                  className={`px-6 py-2 rounded-full font-bold text-sm uppercase tracking-widest transition-colors ${communityTab === 'activity' ? 'bg-brand-red text-white' : 'bg-white/5 text-white/40 hover:bg-white/10 hover:text-white'
+                    }`}
                 >
                   Activity Feed
                 </button>
                 <button
                   onClick={() => setCommunityTab('feedback')}
-                  className={`px-6 py-2 rounded-full font-bold text-sm uppercase tracking-widest transition-colors ${
-                    communityTab === 'feedback' ? 'bg-brand-red text-white' : 'bg-white/5 text-white/40 hover:bg-white/10 hover:text-white'
-                  }`}
+                  className={`px-6 py-2 rounded-full font-bold text-sm uppercase tracking-widest transition-colors ${communityTab === 'feedback' ? 'bg-brand-red text-white' : 'bg-white/5 text-white/40 hover:bg-white/10 hover:text-white'
+                    }`}
                 >
                   Feedback
                 </button>
               </div>
-              
+
               {communityTab === 'activity' ? (
                 <div className="relative border-l border-white/10 ml-4 space-y-8 pb-8">
                   {activities.length === 0 ? (
                     <p className="text-white/40 text-sm pl-8">No activity yet.</p>
                   ) : (
                     activities.map((activity, idx) => (
-                      <motion.div 
+                      <motion.div
                         initial={{ opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: idx * 0.05 }}
                         key={activity.id} className="relative pl-8"
                       >
@@ -987,9 +1026,9 @@ export default function App() {
                           <span className="text-sm font-medium text-white/60">Submit Anonymously</span>
                         </label>
                       </div>
-                      <textarea 
-                        name="content" 
-                        required 
+                      <textarea
+                        name="content"
+                        required
                         placeholder="Share your thoughts, ideas, or concerns..."
                         className="w-full bg-black/40 border border-white/10 text-white rounded-xl p-4 min-h-[120px] focus:outline-none focus:border-brand-red transition-colors resize-none"
                       />
@@ -1005,7 +1044,7 @@ export default function App() {
                       <p className="text-white/40 text-sm">No feedback submitted yet.</p>
                     ) : (
                       feedback.map((item, idx) => (
-                        <motion.div 
+                        <motion.div
                           initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: idx * 0.05 }}
                           key={item.id} className="bg-brand-surface border border-white/5 p-5 rounded-xl flex gap-4"
                         >
@@ -1076,7 +1115,7 @@ export default function App() {
                 <h2 className="text-4xl font-serif text-3xl font-light tracking-wide">Your Identity</h2>
                 <p className="text-white/40 text-sm">Manage your profile and active challenges.</p>
               </div>
-              
+
               {!user ? (
                 <div className="text-center bg-brand-surface p-12 rounded-2xl border border-white/5">
                   <User size={48} className="mx-auto text-white/20 mb-4" />
@@ -1102,7 +1141,7 @@ export default function App() {
                       <div className="relative group">
                         <div className="w-32 h-32 rounded-full bg-white/5 border-4 border-brand-red overflow-hidden flex items-center justify-center text-4xl font-semibold relative">
                           {(dbUser?.photoURL || user.photoURL) ? <img src={dbUser?.photoURL || user.photoURL} alt="Profile" className="w-full h-full object-cover" referrerPolicy="no-referrer" /> : currentUserPlayer.name[0]}
-                          
+
                           <label className="absolute inset-0 bg-black/40 md:bg-black/60 flex flex-col items-center justify-center opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity cursor-pointer">
                             <span className="text-xs font-bold uppercase tracking-widest text-white drop-shadow-md">Upload</span>
                             <input type="file" accept="image/*" className="hidden" onChange={handleImageUpload} />
@@ -1130,12 +1169,11 @@ export default function App() {
                           <div key={c.id} className="bg-brand-surface border border-white/5 p-4 rounded-xl flex flex-col md:flex-row md:items-center justify-between gap-4">
                             <div>
                               <div className="flex items-center gap-2 mb-1">
-                                <span className={`text-[10px] font-serif tracking-widest text-sm uppercase px-2 py-0.5 rounded-sm ${
-                                  c.status === 'pending' ? 'bg-yellow-500/20 text-yellow-500' :
-                                  c.status === 'negotiating' ? 'bg-orange-500/20 text-orange-500' :
-                                  c.status === 'accepted' ? 'bg-emerald-500/20 text-emerald-500' :
-                                  'bg-white/10 text-white/60'
-                                }`}>
+                                <span className={`text-[10px] font-serif tracking-widest text-sm uppercase px-2 py-0.5 rounded-sm ${c.status === 'pending' ? 'bg-yellow-500/20 text-yellow-500' :
+                                    c.status === 'negotiating' ? 'bg-orange-500/20 text-orange-500' :
+                                      c.status === 'accepted' ? 'bg-emerald-500/20 text-emerald-500' :
+                                        'bg-white/10 text-white/60'
+                                  }`}>
                                   {c.status}
                                 </span>
                                 <span className="text-xs font-bold">{c.discipline} (Race to {c.race})</span>
@@ -1159,10 +1197,10 @@ export default function App() {
                               )}
                               {getDeadlineWarning(c)}
                             </div>
-                            
+
                             <div className="flex flex-col gap-2 items-end">
                               {c.status === 'pending' && c.targetId === user.uid && (
-                                <button 
+                                <button
                                   onClick={() => setRespondTarget(c)}
                                   className="bg-brand-red text-white hover:bg-white hover:text-brand-red px-4 py-2 rounded-lg text-xs font-serif tracking-widest text-sm uppercase transition-colors whitespace-nowrap"
                                 >
@@ -1170,7 +1208,7 @@ export default function App() {
                                 </button>
                               )}
                               {c.status === 'negotiating' && isMyTurnToNegotiate(c) && (
-                                <button 
+                                <button
                                   onClick={() => setRespondTarget(c)}
                                   className="bg-brand-red text-white hover:bg-white hover:text-brand-red px-4 py-2 rounded-lg text-xs font-serif tracking-widest text-sm uppercase transition-colors whitespace-nowrap"
                                 >
@@ -1178,7 +1216,7 @@ export default function App() {
                                 </button>
                               )}
                               {c.status === 'accepted' && !c.matchFeePaid && (
-                                <button 
+                                <button
                                   onClick={() => handlePayFee(c)}
                                   className="bg-emerald-500/20 text-emerald-500 hover:bg-emerald-500 hover:text-white px-4 py-2 rounded-lg text-xs font-serif tracking-widest text-sm uppercase transition-colors whitespace-nowrap"
                                 >
@@ -1186,7 +1224,7 @@ export default function App() {
                                 </button>
                               )}
                               {c.status === 'accepted' && c.matchFeePaid && (
-                                <button 
+                                <button
                                   onClick={() => handleStartMatch(c)}
                                   className="bg-brand-red text-white hover:bg-white hover:text-brand-red px-4 py-2 rounded-lg text-xs font-serif tracking-widest text-sm uppercase transition-colors whitespace-nowrap"
                                 >
@@ -1194,7 +1232,7 @@ export default function App() {
                                 </button>
                               )}
                               {c.status === 'in_progress' && (
-                                <button 
+                                <button
                                   onClick={() => setActiveMatch(c)}
                                   className="bg-brand-red text-white hover:bg-white hover:text-brand-red px-4 py-2 rounded-lg text-xs font-serif tracking-widest text-sm uppercase transition-colors whitespace-nowrap"
                                 >
@@ -1202,7 +1240,7 @@ export default function App() {
                                 </button>
                               )}
                               {c.status === 'awaiting_confirmation' && (
-                                <button 
+                                <button
                                   onClick={() => handleConfirmMatch(c)}
                                   className="bg-emerald-500 text-white hover:bg-emerald-400 px-4 py-2 rounded-lg text-xs font-serif tracking-widest text-sm uppercase transition-colors whitespace-nowrap"
                                 >
@@ -1297,8 +1335,8 @@ export default function App() {
                           </span>
                         </div>
                         <div className="flex gap-2 mt-2">
-                          <select 
-                            value={u.role} 
+                          <select
+                            value={u.role}
                             onChange={(e) => handleUpdateUserRole(u.id, e.target.value)}
                             className="bg-brand-surface text-xs border border-white/10 rounded px-2 py-1 text-white/60 focus:outline-none focus:border-brand-red"
                           >
@@ -1324,8 +1362,8 @@ export default function App() {
                           <p className="text-xs text-white/40">Current Rank: #{p.rank}</p>
                         </div>
                         <div className="flex items-center gap-2">
-                          <input 
-                            type="number" 
+                          <input
+                            type="number"
                             defaultValue={p.rank}
                             onBlur={(e) => {
                               const newRank = parseInt(e.target.value);
@@ -1366,22 +1404,22 @@ export default function App() {
       </main>
 
       {/* --- MODALS --- */}
-      
+
       {/* Claim Profile Modal */}
       <AnimatePresence>
         {claimTarget && (
-          <motion.div 
+          <motion.div
             initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
             className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
           >
-            <motion.div 
+            <motion.div
               initial={{ scale: 0.95, y: 20 }} animate={{ scale: 1, y: 0 }} exit={{ scale: 0.95, y: 20 }}
               className="bg-brand-surface border border-white/10 rounded-2xl p-6 w-full max-w-md relative overflow-hidden"
             >
               <button onClick={() => setClaimTarget(null)} className="absolute top-6 right-6 text-white/40 hover:text-white">
                 <X size={24} />
               </button>
-              
+
               <div className="mb-8">
                 <span className="text-[10px] font-serif tracking-widest text-sm uppercase text-brand-red">Claim Identity</span>
                 <h3 className="text-3xl font-serif text-3xl font-light tracking-wide leading-none mt-1">
@@ -1391,14 +1429,14 @@ export default function App() {
               </div>
 
               <div className="flex gap-3">
-                <button 
-                  onClick={() => setClaimTarget(null)} 
+                <button
+                  onClick={() => setClaimTarget(null)}
                   className="flex-1 bg-white/5 border border-white/10 text-white font-serif tracking-widest text-sm uppercase p-4 rounded-xl hover:bg-white/10 transition-colors"
                 >
                   Cancel
                 </button>
-                <button 
-                  onClick={() => handleClaimProfile(claimTarget)} 
+                <button
+                  onClick={() => handleClaimProfile(claimTarget)}
                   className="flex-[2] bg-brand-red text-white font-serif tracking-widest text-sm uppercase p-4 rounded-xl hover:bg-white hover:text-brand-red transition-colors"
                 >
                   Yes, Claim Profile
@@ -1412,18 +1450,18 @@ export default function App() {
       {/* Challenger Modal */}
       <AnimatePresence>
         {challengeTarget && (
-          <motion.div 
+          <motion.div
             initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
             className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
           >
-            <motion.div 
+            <motion.div
               initial={{ scale: 0.95, y: 20 }} animate={{ scale: 1, y: 0 }} exit={{ scale: 0.95, y: 20 }}
               className="bg-brand-surface border border-white/10 rounded-2xl p-6 w-full max-w-md relative overflow-hidden"
             >
               <button onClick={() => setChallengeTarget(null)} className="absolute top-6 right-6 text-white/40 hover:text-white">
                 <X size={24} />
               </button>
-              
+
               <div className="mb-8">
                 <span className="text-[10px] font-serif tracking-widest text-sm uppercase text-brand-red">Issue Challenge</span>
                 <h3 className="text-3xl font-serif text-3xl font-light tracking-wide leading-none mt-1">
@@ -1461,7 +1499,7 @@ export default function App() {
                   </p>
                 </div>
 
-                <button 
+                <button
                   type="submit"
                   className="w-full bg-brand-red text-white font-serif tracking-widest text-sm uppercase p-4 rounded-xl hover:bg-white hover:text-brand-red transition-colors"
                 >
@@ -1476,18 +1514,18 @@ export default function App() {
       {/* Respond Modal */}
       <AnimatePresence>
         {respondTarget && (
-          <motion.div 
+          <motion.div
             initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
             className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
           >
-            <motion.div 
+            <motion.div
               initial={{ scale: 0.95, y: 20 }} animate={{ scale: 1, y: 0 }} exit={{ scale: 0.95, y: 20 }}
               className="bg-brand-surface border border-white/10 rounded-2xl p-6 w-full max-w-md relative overflow-hidden"
             >
               <button onClick={() => setRespondTarget(null)} className="absolute top-6 right-6 text-white/40 hover:text-white">
                 <X size={24} />
               </button>
-              
+
               <div className="mb-6">
                 <span className="text-[10px] font-serif tracking-widest text-sm uppercase text-brand-red">
                   {respondTarget.status === 'pending' ? 'Incoming Challenge' : 'Challenge Negotiation'}
@@ -1538,8 +1576,8 @@ export default function App() {
                   <label className="text-[10px] font-serif tracking-widest text-sm uppercase text-white/60 flex items-center gap-2 mb-2">
                     <Calendar size={14} /> Propose Date & Time
                   </label>
-                  <input 
-                    type="datetime-local" 
+                  <input
+                    type="datetime-local"
                     name="time"
                     required
                     className="w-full bg-white/5 border border-white/10 rounded-xl p-4 outline-none focus:border-brand-red text-white font-bold"
@@ -1549,23 +1587,30 @@ export default function App() {
 
                 <div className="flex flex-col gap-3 pt-2">
                   {respondTarget.status === 'negotiating' && (
-                    <button 
+                    <button
                       type="button"
-                      onClick={(e) => handleRespondChallenge(null, 'accepted')} 
+                      onClick={(e) => handleRespondChallenge(null, 'accepted')}
                       className="w-full bg-brand-red text-white font-serif tracking-widest text-sm uppercase p-4 rounded-xl hover:bg-white hover:text-brand-red transition-colors"
                     >
                       Accept Latest Proposal
                     </button>
                   )}
-                  <div className="flex gap-3">
-                    <button 
+                  <div className="flex gap-2">
+                    <button
                       type="button"
-                      onClick={(e) => handleRespondChallenge(null, 'declined')} 
-                      className="flex-1 bg-white/5 border border-white/10 text-white font-serif tracking-widest text-sm uppercase p-4 rounded-xl hover:bg-white/10 transition-colors"
+                      onClick={(e) => setChatTargetId(respondTarget.id)}
+                      className="flex-1 bg-white/5 border border-white/10 text-white tracking-widest text-xs uppercase p-4 rounded-xl hover:bg-white/10 transition-colors flex items-center justify-center gap-2"
+                    >
+                      <MessageCircle size={16} /> Chat
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => handleRespondChallenge(null, 'declined')}
+                      className="flex-[0.5] bg-white/5 border border-white/10 text-white font-serif tracking-widest text-xs uppercase p-4 rounded-xl hover:bg-white/10 transition-colors"
                     >
                       Decline
                     </button>
-                    <button 
+                    <button
                       type="submit"
                       className={`flex-[2] ${respondTarget.status === 'negotiating' ? 'bg-white/10 text-white hover:bg-white/20' : 'bg-brand-red text-white hover:bg-white hover:text-brand-red'} font-serif tracking-widest text-sm uppercase p-4 rounded-xl transition-colors`}
                     >
@@ -1579,10 +1624,21 @@ export default function App() {
         )}
       </AnimatePresence>
 
+      {/* Challenge Chat Component */}
+      <AnimatePresence>
+        {chatTargetId && (
+          <ChallengeChat
+            challengeId={chatTargetId}
+            currentUser={user}
+            onClose={() => setChatTargetId(null)}
+          />
+        )}
+      </AnimatePresence>
+
       {/* Scoreboard Modal */}
       <AnimatePresence>
         {activeMatch && (
-          <motion.div 
+          <motion.div
             initial={{ opacity: 0, y: '100%' }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: '100%' }}
             transition={{ type: 'spring', damping: 25, stiffness: 200 }}
             className="fixed inset-0 z-[150] flex flex-col bg-black/40 text-white"
@@ -1608,12 +1664,12 @@ export default function App() {
                     <div className="flex flex-col items-center gap-4">
                       <h2 className="text-3xl font-semibold uppercase tracking-tighter text-center">{currentMatch.challengerName}</h2>
                       <div className="flex items-center gap-6">
-                        <button 
+                        <button
                           onClick={() => handleUpdateScore(currentMatch.id, true, -1)}
                           className="w-16 h-16 rounded-full bg-white/5 border border-white/10 flex items-center justify-center text-3xl font-semibold hover:bg-white/10"
                         >-</button>
                         <span className="text-8xl font-semibold tracking-tighter w-32 text-center">{currentMatch.challengerScore || 0}</span>
-                        <button 
+                        <button
                           onClick={() => handleUpdateScore(currentMatch.id, true, 1)}
                           className="w-16 h-16 rounded-full bg-brand-red/20 border border-brand-red/50 text-brand-red flex items-center justify-center text-3xl font-semibold hover:bg-brand-red/30"
                         >+</button>
@@ -1628,12 +1684,12 @@ export default function App() {
                     <div className="flex flex-col items-center gap-4">
                       <h2 className="text-3xl font-semibold uppercase tracking-tighter text-center">{currentMatch.targetName}</h2>
                       <div className="flex items-center gap-6">
-                        <button 
+                        <button
                           onClick={() => handleUpdateScore(currentMatch.id, false, -1)}
                           className="w-16 h-16 rounded-full bg-white/5 border border-white/10 flex items-center justify-center text-3xl font-semibold hover:bg-white/10"
                         >-</button>
                         <span className="text-8xl font-semibold tracking-tighter w-32 text-center">{currentMatch.targetScore || 0}</span>
-                        <button 
+                        <button
                           onClick={() => handleUpdateScore(currentMatch.id, false, 1)}
                           className="w-16 h-16 rounded-full bg-brand-red/20 border border-brand-red/50 text-brand-red flex items-center justify-center text-3xl font-semibold hover:bg-brand-red/30"
                         >+</button>
@@ -1643,7 +1699,7 @@ export default function App() {
 
                   <div className="p-6 border-t border-white/10 bg-brand-surface">
                     {((currentMatch.challengerScore || 0) >= currentMatch.race || (currentMatch.targetScore || 0) >= currentMatch.race) ? (
-                      <button 
+                      <button
                         onClick={() => handleSubmitMatch(currentMatch)}
                         className="w-full bg-brand-red text-white font-serif tracking-widest text-sm uppercase p-6 rounded-2xl text-xl hover:bg-white hover:text-brand-red transition-colors shadow-2xl shadow-[#FF3B30]/20"
                       >
@@ -1678,9 +1734,8 @@ export default function App() {
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id as Tab)}
-                className={`relative flex flex-col items-center gap-1 p-3 rounded-xl transition-all ${
-                  isActive ? 'text-brand-red' : 'text-white/40 hover:text-white hover:bg-white/5'
-                }`}
+                className={`relative flex flex-col items-center gap-1 p-3 rounded-xl transition-all ${isActive ? 'text-brand-red' : 'text-white/40 hover:text-white hover:bg-white/5'
+                  }`}
               >
                 {isActive && (
                   <motion.div
@@ -1697,7 +1752,8 @@ export default function App() {
         </div>
       </div>
 
-      <style dangerouslySetInnerHTML={{ __html: `
+      <style dangerouslySetInnerHTML={{
+        __html: `
         .stroke-text {
           -webkit-text-stroke: 1px rgba(255,255,255,0.2);
         }
